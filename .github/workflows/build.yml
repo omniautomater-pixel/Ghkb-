@@ -157,7 +157,7 @@ jobs:
           printf "pluginManagement {\n  repositories {\n    maven { url = 'https://maven.fabricmc.net/' }\n    gradlePluginPortal()\n  }\n}\nrootProject.name = 'lmc-recorder'\n" > settings.gradle
           if [ "${{ matrix.kind }}" = "obf" ]; then
           cat > build.gradle <<'GRADLE'
-          plugins { id 'fabric-loom' version "${project.loom_version}" }
+          plugins { id 'fabric-loom' version "__LOOM__" }
           version = project.mod_ver
           group = 'com.guirec'
           base { archivesName = "LMC-Recorder-noffmpeg" }
@@ -181,7 +181,7 @@ jobs:
           GRADLE
           else
           cat > build.gradle <<'GRADLE'
-          plugins { id 'net.fabricmc.fabric-loom' version "${project.loom_version}" }
+          plugins { id 'net.fabricmc.fabric-loom' version "__LOOM__" }
           version = project.mod_ver
           group = 'com.guirec'
           base { archivesName = "LMC-Recorder-noffmpeg" }
@@ -203,6 +203,7 @@ jobs:
           java { sourceCompatibility = JavaVersion.toVersion(rel); targetCompatibility = JavaVersion.toVersion(rel) }
           GRADLE
           fi
+          sed -i "s/__LOOM__/$LOOM/" build.gradle
           printf "org.gradle.jvmargs=-Xmx3G\n" > gradle.properties
 
       - name: Build ${{ matrix.label }}
