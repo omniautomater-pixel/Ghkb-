@@ -208,15 +208,21 @@ jobs:
 
       - name: Build ${{ matrix.label }}
         if: env.SKIP != 'true'
-        run: >
-          gradle build --no-daemon --stacktrace -p _build
-          "-Pjava_dirs=$JAVA_DIRS"
-          "-Pmod_ver=$MODVER"
-          -Ploom_version=$LOOM
-          -Ploader_version=$LOADER
-          -Pfabric_api_version=$FAPI
-          -Pmc_version=${{ matrix.mc }}
-          -Pjava_release=${{ matrix.java }}
+        run: |
+          set -o pipefail
+          gradle build --no-daemon --stacktrace -p _build \
+            "-Pjava_dirs=$JAVA_DIRS" \
+            "-Pmod_ver=$MODVER" \
+            -Ploom_version=$LOOM \
+            -Ploader_version=$LOADER \
+            -Pfabric_api_version=$FAPI \
+            -Pmc_version=${{ matrix.mc }} \
+            -Pjava_release=${{ matrix.java }} 2>&1 | tee build.log
+
+      - name: Show only the compile errors (open the run Summary page)
+        if: ${{ failure() && env.SKIP != 'true' }}
+        run: |
+          { echo "### Errors for ${{ matrix.label }}"; echo '```'; grep -A2 "error:" build.log | sed 's#.*/src/##' | head -300; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect jar
         if: env.SKIP != 'true'
