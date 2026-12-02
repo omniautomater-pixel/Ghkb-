@@ -1,254 +1,252 @@
-name: Build LMC Recorder (all versions 1.20 - 26.4)
+name: Build Mod (auto-extract zip)
 
-# Repo me sirf ye file (.github/workflows/build.yml) aur source .zip rakho (extract mat karo).
-# Zip folders: src/main (single version), src/common (shared), src/<group> (g1200 g1202 g1205 g1210 g1212 g1214 g1215 g1216 g1219 g12111 g261 g262 g263 g264)
-# Jis version ka folder zip me nahi hota, wo skip hota hai (fail nahi).
+# HOW TO USE
+# 1. Repo mein ye file rakho:  .github/workflows/build.yml
+# 2. Mod ki .zip file repo mein upload karo (root mein)  -> build apne aap start
+# 3. Actions tab -> run -> neeche "Artifacts" se jar,  ya  Releases se direct .jar download
 
 on:
   push:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Upload every jar to Modrinth after the build (needs secret MODRINTH_TOKEN + variable MODRINTH_ID)"
-        type: boolean
-        default: false
-      version_type:
-        description: "Modrinth channel"
-        type: choice
-        options: [ beta, release, alpha ]
-        default: beta
+
+permissions:
+  contents: write   # sirf Releases mein jar upload karne ke liye
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: ${{ matrix.label }}
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { group: g1200,  kind: obf,   mc: "1.20.1",  java: "17", label: "1.20-1.20.1",    dep: ">=1.20 <1.20.2-",       versions: "1.20 1.20.1" }
-          - { group: g1202,  kind: obf,   mc: "1.20.4",  java: "17", label: "1.20.2-1.20.4",  dep: ">=1.20.2- <1.20.5-",    versions: "1.20.2 1.20.3 1.20.4" }
-          - { group: g1205,  kind: obf,   mc: "1.20.6",  java: "21", label: "1.20.5-1.20.6",  dep: ">=1.20.5- <1.21-",      versions: "1.20.5 1.20.6" }
-          - { group: g1210,  kind: obf,   mc: "1.21.1",  java: "21", label: "1.21-1.21.1",    dep: ">=1.21- <1.21.2-",      versions: "1.21 1.21.1" }
-          - { group: g1212,  kind: obf,   mc: "1.21.3",  java: "21", label: "1.21.2-1.21.3",  dep: ">=1.21.2- <1.21.4-",    versions: "1.21.2 1.21.3" }
-          - { group: g1214,  kind: obf,   mc: "1.21.4",  java: "21", label: "1.21.4",         dep: "1.21.4",                versions: "1.21.4" }
-          - { group: g1215,  kind: obf,   mc: "1.21.5",  java: "21", label: "1.21.5",         dep: "1.21.5",                versions: "1.21.5" }
-          - { group: g1216,  kind: obf,   mc: "1.21.8",  java: "21", label: "1.21.6-1.21.8",  dep: ">=1.21.6- <1.21.9-",    versions: "1.21.6 1.21.7 1.21.8" }
-          - { group: g1219,  kind: obf,   mc: "1.21.10", java: "21", label: "1.21.9-1.21.10", dep: ">=1.21.9- <1.21.11-",   versions: "1.21.9 1.21.10" }
-          - { group: g12111, kind: obf,   mc: "1.21.11", java: "21", label: "1.21.11",        dep: "1.21.11",               versions: "1.21.11" }
-          - { group: g261,   kind: unobf, mc: "26.1",    java: "25", label: "26.1",           dep: "~26.1",                 versions: "26.1" }
-          - { group: g262,   kind: unobf, mc: "26.2",    java: "25", label: "26.2",           dep: "~26.2",                 versions: "26.2" }
-          - { group: g263,   kind: unobf, mc: "26.3",    java: "25", label: "26.3",           dep: "~26.3",                 versions: "26.3" }
-          - { group: g264,   kind: unobf, mc: "26.4",    java: "25", label: "26.4",           dep: "~26.4",                 versions: "26.4" }
+    timeout-minutes: 60
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Unzip the source and pick the code folders for ${{ matrix.label }}
+      # ------------------------------------------------------------------
+      # 1) Zip dhundo -> extract -> project folder (build.gradle) dhundo
+      # ------------------------------------------------------------------
+      - name: Extract zip and find project
+        id: src
+        shell: bash
         run: |
-          set -e
-          ROOT="$GITHUB_WORKSPACE"
-          Z=$(ls -t "$ROOT"/*.zip 2>/dev/null | head -1 || true)
-          if [ -n "$Z" ]; then
-            echo "Source zip: $Z"
-            rm -rf "$ROOT/_src" && mkdir "$ROOT/_src" && unzip -q -o "$Z" -d "$ROOT/_src"
-            S=$(find "$ROOT/_src" -type d -name src -not -path '*/.git/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          set -u
+
+          # sabse naya committed zip (agar zip nahi mila to repo ke files hi use honge)
+          newest=""; newest_t=-1
+          while IFS= read -r -d '' z; do
+            t=$(git log -1 --format=%ct -- "$z" 2>/dev/null || true)
+            [ -z "$t" ] && t=0
+            if [ "$t" -ge "$newest_t" ]; then newest="$z"; newest_t="$t"; fi
+          done < <(find . -type f -iname '*.zip' -not -path './.git/*' -not -path './_src/*' -print0)
+
+          ROOT="."
+          ZIPNAME="(repo files)"
+          if [ -n "$newest" ]; then
+            echo "Using zip: $newest"
+            ZIPNAME="$(basename "$newest")"
+            rm -rf _src && mkdir _src
+            rc=0
+            unzip -q -o "$newest" -d _src || rc=$?
+            # rc=1 sirf warning hota hai (jaise windows backslash paths) - theek hai
+            if [ "$rc" -gt 1 ]; then
+              echo "unzip failed (rc=$rc), python se try kar raha hu"
+              rm -rf _src && mkdir _src
+              python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall('_src')" "$newest" || { echo "::error::Zip extract nahi hui - zip corrupt hai?"; exit 1; }
+            fi
+            ROOT="_src"
           else
-            echo "No .zip in the repo root, using the repo itself"
-            S=$(find "$ROOT" -type d -name src -not -path '*/.git/*' -not -path '*/_src/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+            echo "Koi zip nahi mili - repo ke andar ke files se build karunga"
           fi
-          if [ -z "$S" ]; then
-            echo "::notice title=nothing to build::no source .zip in the repo yet - upload it and this runs again by itself"
-            echo "SKIP=true" >> $GITHUB_ENV; exit 0
-          fi
-          PROJ=$(dirname "$S"); echo "Project: $PROJ"
-          G="${{ matrix.group }}"
-          DIRS=""
-          if [ -d "$S/$G" ]; then
-            [ -d "$S/common" ] && DIRS="$S/common"
-            DIRS="$DIRS $S/$G"
-          elif [ "${{ matrix.kind }}" = "unobf" ] && [ -d "$S/main" ]; then
-            DIRS="$S/main"
-            [ -d "$S/common" ] && DIRS="$S/common $S/main"
-          fi
-          JD=""; RD=""
-          for d in $DIRS; do
-            [ -d "$d/java" ] && JD="$JD,$d/java"
-            [ -d "$d/resources" ] && RD="$RD $d/resources"
-          done
-          JD=${JD#,}
-          if [ -z "$JD" ]; then
-            echo "::notice title=${{ matrix.label }} skipped::no source for this version in the zip yet"
-            echo "SKIP=true" >> $GITHUB_ENV; exit 0
-          fi
-          MV=$(grep -hE '^mod_version=' "$PROJ/gradle.properties" 2>/dev/null | head -1 | cut -d= -f2- || true)
-          [ -n "$MV" ] || MV="1.0.0"
-          BASE="${MV%%+*}"
-          if [ "$MV" != "$BASE" ]; then EXTRA="${MV#*+}"; VER="${BASE}+${EXTRA//+/-}.mc${{ matrix.label }}"; else VER="${BASE}+mc${{ matrix.label }}"; fi
-          echo "Version: $VER"
-          rm -rf "$ROOT/_build" && mkdir -p "$ROOT/_build/res"
-          for r in $RD; do cp -r "$r"/. "$ROOT/_build/res/"; done
-          echo "JAVA_DIRS=$JD" >> $GITHUB_ENV
-          echo "MODVER=$VER" >> $GITHUB_ENV
 
-      - name: Does Minecraft ${{ matrix.mc }} exist?
-        if: env.SKIP != 'true'
-        run: |
-          curl -fsSL https://meta.fabricmc.net/v2/versions/game -o game.json
-          if ! jq -e --arg v "${{ matrix.mc }}" 'map(.version) | index($v)' game.json >/dev/null; then
-            echo "::notice title=${{ matrix.label }} skipped::Minecraft ${{ matrix.mc }} is not known to Fabric (not released yet?)"
-            echo "SKIP=true" >> $GITHUB_ENV; exit 0
+          # sabse upar wala build.gradle / build.gradle.kts
+          if [ "$ROOT" = "_src" ]; then
+            EXCL='*/__MACOSX/*'
+          else
+            EXCL='./_src/*'
           fi
-          GV=""
-          for v in ${{ matrix.versions }}; do
-            jq -e --arg v "$v" 'map(.version) | index($v)' game.json >/dev/null && GV="$GV$v"$'\n'
-          done
-          { echo "GAMEVERS<<EOF"; printf '%s' "$GV"; echo "EOF"; } >> $GITHUB_ENV
+          B=$(find "$ROOT" \( -name build.gradle -o -name build.gradle.kts \) \
+                -not -path '*/__MACOSX/*' -not -path '*/.git/*' -not -path '*/.github/*' -not -path "$EXCL" \
+                -print | awk '{ print gsub("/","/") " " $0 }' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -z "$B" ]; then
+            echo "::error::build.gradle nahi mila. Zip ke andar mod ka source (build.gradle, src/...) hona chahiye."
+            echo "Repo/zip ke files:"; (ls -R "$ROOT" | head -60)
+            exit 1
+          fi
 
-      - uses: actions/setup-java@v4
-        if: env.SKIP != 'true'
+          PROJ="$(cd "$(dirname "$B")" && pwd)"
+          echo "Project dir: $PROJ"
+          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
+          echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
+
+          cd "$PROJ"
+
+          # windows line-endings hatao (CRLF se gradle.properties / sed kharab hota hai)
+          for f in gradle.properties settings.gradle build.gradle gradlew; do
+            [ -f "$f" ] && sed -i 's/\r$//' "$f"
+          done
+          [ -f gradlew ] && chmod +x gradlew || true
+          [ -f gradle.properties ] || touch gradle.properties
+
+          # settings.gradle na ho to bana do (Fabric plugin maven chahiye)
+          if [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
+            cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+          elif [ -f settings.gradle ] && ! grep -q 'maven.fabricmc.net' settings.gradle; then
+            printf "pluginManagement {\n    repositories {\n        maven { url = 'https://maven.fabricmc.net/' }\n        gradlePluginPortal()\n    }\n}\n" | cat - settings.gradle > settings.gradle.new
+            mv settings.gradle.new settings.gradle
+          fi
+
+          # Java version build.gradle se padho (default 25)
+          JV=$(grep -ohE 'options\.release *= *[0-9]+' build.gradle* 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
+          [ -z "$JV" ] && JV=$(grep -ohE 'JavaVersion\.VERSION_[0-9]+' build.gradle* 2>/dev/null | grep -oE '[0-9]+$' | head -1 || true)
+          [ -z "$JV" ] && JV=25
+          echo "Java version: $JV"
+          echo "java=$JV" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ steps.src.outputs.java }}
+          check-latest: true
 
-      - uses: gradle/actions/setup-gradle@v4
-        if: env.SKIP != 'true'
+      - name: Set up Gradle (latest)
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: current
 
-      - name: Find newest Loom / Loader / Fabric API
-        if: env.SKIP != 'true'
+      # ------------------------------------------------------------------
+      # 2) Build - fail ho to apne aap dusre version combos try karta hai
+      # ------------------------------------------------------------------
+      - name: Build (auto-retry with fallbacks)
+        shell: bash
+        working-directory: ${{ env.PROJ }}
         run: |
-          set -e
-          M=https://maven.fabricmc.net/net/fabricmc
-          ver(){ grep -oP '(?<=<version>)[^<]+' "$1"; }
-          curl -fsSL $M/fabric-loom/maven-metadata.xml -o loom.xml
-          if [ "${{ matrix.kind }}" = "obf" ]; then
-            LOOM=$(ver loom.xml | grep -E '^1\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1 || true)
+          set -u
+          LOG="$GITHUB_WORKSPACE/build.log"; : > "$LOG"
+          cp gradle.properties gradle.properties.orig
+
+          getprop() { grep -E "^$1[[:space:]]*=" gradle.properties.orig | head -1 | cut -d= -f2- | tr -d ' \r'; }
+          setprop() {
+            grep -qE "^$1[[:space:]]*=" gradle.properties \
+              && sed -i -E "s|^$1[[:space:]]*=.*|$1=$2|" gradle.properties \
+              || { printf '\n%s=%s\n' "$1" "$2" >> gradle.properties; }
+          }
+          meta_release() { curl -fsSL --retry 3 --max-time 60 "$1" 2>/dev/null | grep -oP '(?<=<release>)[^<]+' | head -1; }
+          meta_all()     { curl -fsSL --retry 3 --max-time 60 "$1" 2>/dev/null | grep -oP '(?<=<version>)[^<]+'; }
+
+          MC="$(getprop minecraft_version)"
+          LOOM_LATEST="$(meta_release https://maven.fabricmc.net/net/fabricmc/fabric-loom/maven-metadata.xml || true)"
+          LOADER_LATEST="$(meta_release https://maven.fabricmc.net/net/fabricmc/fabric-loader/maven-metadata.xml || true)"
+          API_LATEST=""
+          if [ -n "$MC" ]; then
+            API_LATEST="$(meta_all https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -F "+$MC" | grep -E "\+${MC//./\\.}\$" | sort -V | tail -1 || true)"
           fi
-          [ -n "$LOOM" ] || LOOM=$(grep -oP '(?<=<release>)[^<]+' loom.xml)
-          curl -fsSL $M/fabric-loader/maven-metadata.xml -o loader.xml
-          LOADER=$(grep -oP '(?<=<release>)[^<]+' loader.xml)
-          curl -fsSL $M/fabric-api/fabric-api/maven-metadata.xml -o api.xml
-          MCRE=$(echo "${{ matrix.mc }}" | sed 's/\./\\./g')
-          API=$(ver api.xml | grep -E "\+${MCRE}$" | sort -V | tail -1 || true)
-          [ -n "$API" ] || { echo "::error::no Fabric API for ${{ matrix.mc }}"; exit 1; }
-          echo "Loom $LOOM | Loader $LOADER | Fabric API $API"
-          echo "LOOM=$LOOM" >> $GITHUB_ENV; echo "LOADER=$LOADER" >> $GITHUB_ENV; echo "FAPI=$API" >> $GITHUB_ENV
+          echo "MC=$MC  loom_latest=$LOOM_LATEST  loader_latest=$LOADER_LATEST  fabric_api_latest=$API_LATEST"
 
-      - name: Patch fabric.mod.json and mixin files for ${{ matrix.label }}
-        if: env.SKIP != 'true'
-        run: |
-          set -e
-          cd _build/res
-          for f in $(find . -name fabric.mod.json); do
-            jq --arg mc "${{ matrix.dep }}" --arg j ">=${{ matrix.java }}" '.depends.minecraft=$mc | .depends.java=$j' "$f" > t.json && mv t.json "$f"
-            if [ "${{ matrix.java }}" != "25" ]; then jq '.depends.fabricloader=">=0.15.11"' "$f" > t.json && mv t.json "$f"; fi
-          done
-          if [ "${{ matrix.java }}" = "17" ]; then CL=JAVA_17; else CL=JAVA_21; fi
-          for f in $(find . -name '*.mixins.json'); do
-            jq --arg c "$CL" '.compatibilityLevel=$c' "$f" > t.json && mv t.json "$f"
-          done
-          echo "--- fabric.mod.json depends:"; jq .depends $(find . -name fabric.mod.json | head -1)
+          run_build() {   # $1 = label, $2 = gradle command
+            echo "::group::Attempt: $1"
+            rm -rf build
+            set -o pipefail
+            if $2 build --no-daemon --stacktrace --console=plain 2>&1 | tee -a "$LOG"; then
+              set +o pipefail; echo "::endgroup::"; return 0
+            fi
+            set +o pipefail; echo "::endgroup::"; return 1
+          }
+          has_jar() { ls build/libs/*.jar 2>/dev/null | grep -vE -- '-(sources|dev|javadoc)\.jar$' | grep -q .; }
 
-      - name: Write the Gradle project
-        if: env.SKIP != 'true'
-        run: |
-          cd _build
-          printf "pluginManagement {\n  repositories {\n    maven { url = 'https://maven.fabricmc.net/' }\n    gradlePluginPortal()\n  }\n}\nrootProject.name = 'lmc-recorder'\n" > settings.gradle
-          if [ "${{ matrix.kind }}" = "obf" ]; then
-          cat > build.gradle <<'GRADLE'
-          plugins { id 'fabric-loom' version "__LOOM__" }
-          version = project.mod_ver
-          group = 'com.guirec'
-          base { archivesName = "LMC-Recorder-noffmpeg" }
-          sourceSets { main {
-              java.srcDirs = project.java_dirs.split(',') as List
-              resources.srcDirs = [file('res')]
-          } }
-          dependencies {
-              minecraft "com.mojang:minecraft:${project.mc_version}"
-              mappings loom.officialMojangMappings()
-              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-          }
-          processResources {
-              inputs.property "version", project.version
-              filesMatching("fabric.mod.json") { expand "version": project.version }
-          }
-          def rel = project.java_release.toInteger()
-          tasks.withType(JavaCompile).configureEach { options.release = rel }
-          java { sourceCompatibility = JavaVersion.toVersion(rel); targetCompatibility = JavaVersion.toVersion(rel) }
-          GRADLE
-          else
-          cat > build.gradle <<'GRADLE'
-          plugins { id 'net.fabricmc.fabric-loom' version "__LOOM__" }
-          version = project.mod_ver
-          group = 'com.guirec'
-          base { archivesName = "LMC-Recorder-noffmpeg" }
-          sourceSets { main {
-              java.srcDirs = project.java_dirs.split(',') as List
-              resources.srcDirs = [file('res')]
-          } }
-          dependencies {
-              minecraft "com.mojang:minecraft:${project.mc_version}"
-              implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-              implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-          }
-          processResources {
-              inputs.property "version", project.version
-              filesMatching("fabric.mod.json") { expand "version": project.version }
-          }
-          def rel = project.java_release.toInteger()
-          tasks.withType(JavaCompile).configureEach { options.release = rel }
-          java { sourceCompatibility = JavaVersion.toVersion(rel); targetCompatibility = JavaVersion.toVersion(rel) }
-          GRADLE
+          OK=0
+          # Attempt 1: zip ki apni values + gradle wrapper (agar zip mein hai)
+          if [ -x ./gradlew ]; then
+            cp gradle.properties.orig gradle.properties
+            run_build "original values + gradlew" ./gradlew && has_jar && OK=1
           fi
-          sed -i "s/__LOOM__/$LOOM/" build.gradle
-          printf "org.gradle.jvmargs=-Xmx3G\n" > gradle.properties
+          # Attempt 2: zip ki apni values + latest Gradle
+          if [ $OK -eq 0 ]; then
+            cp gradle.properties.orig gradle.properties
+            run_build "original values + latest gradle" gradle && has_jar && OK=1
+          fi
+          # Attempt 3: latest Loom
+          if [ $OK -eq 0 ] && [ -n "$LOOM_LATEST" ]; then
+            cp gradle.properties.orig gradle.properties
+            setprop loom_version "$LOOM_LATEST"
+            run_build "latest loom ($LOOM_LATEST)" gradle && has_jar && OK=1
+          fi
+          # Attempt 4: latest Loom + latest Fabric API (is MC version ka) + latest loader
+          if [ $OK -eq 0 ] && [ -n "$LOOM_LATEST" ]; then
+            cp gradle.properties.orig gradle.properties
+            setprop loom_version "$LOOM_LATEST"
+            [ -n "$API_LATEST" ]    && setprop fabric_api_version "$API_LATEST"
+            [ -n "$LOADER_LATEST" ] && setprop loader_version "$LOADER_LATEST"
+            run_build "latest loom + fabric api + loader" gradle && has_jar && OK=1
+          fi
 
-      - name: Build ${{ matrix.label }}
-        if: env.SKIP != 'true'
-        run: |
-          set -o pipefail
-          gradle build --no-daemon --stacktrace -p _build \
-            "-Pjava_dirs=$JAVA_DIRS" \
-            "-Pmod_ver=$MODVER" \
-            -Ploom_version=$LOOM \
-            -Ploader_version=$LOADER \
-            -Pfabric_api_version=$FAPI \
-            -Pmc_version=${{ matrix.mc }} \
-            -Pjava_release=${{ matrix.java }} 2>&1 | tee build.log
+          if [ $OK -ne 1 ]; then
+            echo "::error::Saare attempts fail hue. Artifacts mein 'build-log' download karke bhejo."
+            exit 1
+          fi
+          echo "BUILD OK"
 
-      - name: Show only the compile errors (open the run Summary page)
-        if: ${{ failure() && env.SKIP != 'true' }}
+      # ------------------------------------------------------------------
+      # 3) Jar collect + check
+      # ------------------------------------------------------------------
+      - name: Collect and verify jar
+        shell: bash
         run: |
-          { echo "### Errors for ${{ matrix.label }}"; echo '```'; grep -A2 "error:" build.log | sed 's#.*/src/##' | head -300; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Collect jar
-        if: env.SKIP != 'true'
-        run: |
+          set -eu
           mkdir -p out
-          find _build/build/libs -name '*.jar' ! -name '*-sources.jar' ! -name '*-dev.jar' -exec cp {} out/ \;
-          ls -la out; [ -n "$(ls out/*.jar 2>/dev/null)" ]
+          found=0
+          for j in "$PROJ"/build/libs/*.jar; do
+            [ -f "$j" ] || continue
+            case "$j" in *-sources.jar|*-dev.jar|*-javadoc.jar) continue;; esac
+            base="$(basename "$j")"
+            base="${base//+/_}"          # '+' filename mein hata diya (download/launcher safe)
+            cp "$j" "out/$base"
+            classes=$(unzip -l "out/$base" | grep -c '\.class' || true)
+            meta=$(unzip -l "out/$base" | grep -cE 'fabric\.mod\.json|mods\.toml' || true)
+            echo "$base -> $classes classes, mod-metadata files: $meta"
+            if [ "$classes" -lt 1 ] || [ "$meta" -lt 1 ]; then
+              echo "::error::$base sahi mod jar nahi lag raha (classes/metadata missing)"; exit 1
+            fi
+            found=$((found+1))
+          done
+          [ "$found" -ge 1 ] || { echo "::error::build/libs mein jar nahi mila"; ls -R "$PROJ/build" | head -50; exit 1; }
+          ls -la out
 
-      - uses: actions/upload-artifact@v4
-        if: env.SKIP != 'true'
+      - name: Upload jar (Artifacts)
+        uses: actions/upload-artifact@v4
         with:
-          name: guirec-${{ matrix.label }}
+          name: mod-jar
           path: out/*.jar
           if-no-files-found: error
 
-      - name: Upload to Modrinth
-        if: ${{ env.SKIP != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish }}
-        uses: Kir-Antipov/mc-publish@v3.3
+      # Direct .jar download ke liye (phone par artifact zip se aasan) - fail ho to bhi build pass rahega
+      - name: Publish jar to Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" out/*.jar \
+            --target "$GITHUB_SHA" \
+            --title "Build #${{ github.run_number }}" \
+            --notes "Auto-built from: $ZIPNAME" \
+            --latest
+
+      - name: Upload build log (only if failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          modrinth-id: ${{ vars.MODRINTH_ID }}
-          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
-          files: out/*.jar
-          name: LMC Recorder ${{ matrix.label }}
-          version: ${{ env.MODVER }}
-          version-type: ${{ inputs.version_type }}
-          loaders: fabric
-          game-versions: ${{ env.GAMEVERS }}
-          dependencies: |
-            fabric-api(required){modrinth:P7dR8mSH}
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
